@@ -6,6 +6,8 @@ score's file whenever it is edited in the app and notices changed files by size 
 (``.syncFolderState``). Edits made directly in the database must therefore also be written
 here, or other devices never see them. Bookmarks live inside their score's file, under
 ``bookmarks``, with capitalised keys and matched by ``Identifier`` (the bookmark's UUID).
+Libraries and setlists have one file each, ``<title>.lib`` and ``<title>.set``; renaming one
+replaces its file. forScore picks up added and removed files on its next launch.
 See docs/schema.md.
 """
 
@@ -23,7 +25,15 @@ from . import keys
 from .models import Item, ItemKind, parse_duration
 
 SUFFIX = ".itm"
+LIBRARY_SUFFIX = ".lib"
+SETLIST_SUFFIX = ".set"
+_SUFFIXES = (SUFFIX, LIBRARY_SUFFIX, SETLIST_SUFFIX)
 _SEPARATOR = ", "
+# Keys forScore writes into every library/setlist file alongside the data.
+_RECOVERABLE = {
+    LIBRARY_SUFFIX: ["index", "title"],
+    SETLIST_SUFFIX: ["items", "lastPlayed", "library", "menuIndex", "title"],
+}
 
 
 def _join(values: list[str]) -> str | None:
@@ -138,11 +148,44 @@ def drift(directory: Path, items: list[Item]) -> list[Drift]:
     return found
 
 
-def copy_dir(source: Path, target: Path) -> None:
-    """Copy the sync files (not forScore's hidden state files) for a backup or restore."""
+def write_collection(
+    directory: Path, suffix: str, record: dict[str, Any], *, old_title: str | None = None
+) -> None:
+    """Write a library (``.lib``) or setlist (``.set``) file from ``record``.
+
+    Keeps other keys of the existing file (``old_title``'s, when renaming) and removes the
+    old file after a rename.
+    """
+    old = directory / f"{old_title or record['title']}{suffix}"
+    data = read(old) if old.exists() else {}
+    data |= record
+    data["kRecoverableDestination"] = 4
+    data["kRecoverablePaddedKeys"] = _RECOVERABLE[suffix]
+    new = directory / f"{record['title']}{suffix}"
+    write(new, data)
+    if old != new:
+        old.unlink(missing_ok=True)
+
+
+def remove_collection(directory: Path, suffix: str, title: str) -> None:
+    (directory / f"{title}{suffix}").unlink(missing_ok=True)
+
+
+def copy_dir(source: Path, target: Path, *, mirror: bool = False) -> None:
+    """Copy the sync files (not forScore's hidden state files) for a backup or restore.
+
+    With ``mirror``, library and setlist files in ``target`` that ``source`` lacks are removed
+    (a restore must undo created and renamed ones). Score files are never removed.
+    """
     target.mkdir(parents=True, exist_ok=True)
-    for file in source.glob(f"*{SUFFIX}"):
-        shutil.copy2(file, target / file.name)
+    if mirror:
+        for suffix in (LIBRARY_SUFFIX, SETLIST_SUFFIX):
+            for file in target.glob(f"*{suffix}"):
+                if not (source / file.name).exists():
+                    file.unlink()
+    for suffix in _SUFFIXES:
+        for file in source.glob(f"*{suffix}"):
+            shutil.copy2(file, target / file.name)
 
 
 def _entry(data: dict[str, Any], item: Item) -> tuple[dict[str, Any] | None, dict[str, _Getter]]:

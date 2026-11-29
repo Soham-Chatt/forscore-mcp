@@ -160,10 +160,10 @@ def test_libraries(library: Library) -> None:
     assert {v.value for v in library.values(MetaKind.LIBRARIES)} == {"Lesson Materials", "Personal"}
 
 
-def test_libraries_cannot_be_created_or_renamed(library: Library) -> None:
-    with pytest.raises(ChangesetError, match="create it in forScore"):
+def test_libraries_are_not_created_or_renamed_implicitly(library: Library) -> None:
+    with pytest.raises(ChangesetError, match="create it first with the changeset's 'libraries'"):
         library.preview({"items": [{"match": "Wet Hands", "add": {"libraries": ["New"]}}]})
-    with pytest.raises(ChangesetError, match="Rename libraries in forScore"):
+    with pytest.raises(ChangesetError, match="Rename libraries with the changeset's 'libraries'"):
         library.preview({"renames": {"libraries": {"Personal": "Mine"}}})
 
 

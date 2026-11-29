@@ -108,3 +108,23 @@ def test_direct_writes_command(
 
     assert "off" in run(capsys, "direct-writes", "disable")[1]
     assert run(capsys, "apply", str(file), "--yes", "--direct")[0] == 1
+
+
+@pytest.mark.usefixtures("library")
+def test_preview_shows_library_and_setlist_changes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    file = tmp_path / "changes.json"
+    file.write_text(
+        json.dumps(
+            {
+                "libraries": {"create": ["Technique"], "rename": {"Personal": "Repertoire"}},
+                "setlists": {"create": {"Lessons": ["Wet Hands"]}, "delete": ["Gig"]},
+            }
+        )
+    )
+    _, out, _ = run(capsys, "preview", str(file))
+    assert "create library: Technique" in out
+    assert "rename library: Personal → Repertoire" in out
+    assert "create setlist: Lessons (Wet Hands)" in out
+    assert "delete setlist: Gig" in out
