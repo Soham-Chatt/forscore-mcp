@@ -148,6 +148,21 @@ See [`examples/changeset.example.json`](examples/changeset.example.json):
   (0–3), `duration` (`"m:ss"`), `composers`, `genres`, `tags` and `labels`.
 - `add` and `remove` edit the list fields.
 - `renames` renames a value everywhere it is used.
+- `libraries` and `setlists` (direct writes only) create, rename and delete them, and set a
+  setlist's scores in order:
+
+  ```json
+  {
+    "libraries": { "create": ["Technique"], "rename": { "Personal": "Repertoire" },
+                   "delete": ["ABRSM - Grade 4"] },
+    "setlists": { "create": { "Lesson ideas": ["Wet Hands", "Sweden"] },
+                  "rename": { "Gig": "Spring concert" }, "delete": ["Old list"] },
+    "items": [ { "match": "Le Pianiste virtuose", "set": { "libraries": ["Technique"] } } ]
+  }
+  ```
+
+  Library changes run first, so items can join a new library in the same changeset. Deleting
+  a library keeps its scores.
 
 ### What the CSV import cannot do
 
@@ -157,6 +172,8 @@ instead of importing them:
   existing bookmarks reliably and can delete or duplicate them
 - library membership
 - composer sort names (`sort_names`)
+- creating, renaming or deleting libraries and setlists, and setting a setlist's scores (the
+  changeset's `libraries` and `setlists` sections; these need direct writes)
 - keys with more than 7 sharps or flats
 - values containing a comma
 - changing PDF file names
@@ -191,7 +208,7 @@ Environment variables:
 > directly.
 
 For the changes the CSV import cannot make (scores with bookmarks, library membership,
-composer sort names), the
+composer sort names, creating, renaming and deleting libraries and setlists), the
 tool can write the database directly. This is off by default. Turn it on with a confirmation
 phrase:
 
@@ -222,7 +239,7 @@ No MCP tool can turn direct writes on.
 - macOS only.
 - Early (0.x), tested with forScore 15.2. A forScore update that changes the database layout
   makes the tool refuse to run until it is updated.
-- Setlists are read-only.
+- Setlists can only be given scores, not bookmarks; add bookmarks to a setlist in forScore.
 
 ## Contributing
 

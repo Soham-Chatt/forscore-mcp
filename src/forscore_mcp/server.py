@@ -106,8 +106,12 @@ def preview_changeset(changeset: dict[str, Any]) -> dict[str, Any]:
     Format: {"renames": {"composers": {"Old": "New"}}, "sort_names": {"Composer": "Sort"},
     "items": [{"match": "<uuid, title or 'Score › Bookmark'>", "set": {"title", "reference",
     "key", "rating" (0-5), "difficulty" (0-3), "duration" ("m:ss"), "composers", "genres",
-    "tags", "labels", "libraries"}, "add": {"tags": [...]}, "remove": {...}}], "prune": true}.
-    Safe while forScore is open."""
+    "tags", "labels", "libraries"}, "add": {"tags": [...]}, "remove": {...}}], "prune": true,
+    "libraries": {"create": [...], "rename": {"Old": "New"}, "delete": [...]},
+    "setlists": {"create": {"Title": ["<score match>", ...]}, "rename": {"Old": "New"},
+    "set": {"Title": [...]} (replaces the entries, in order), "delete": [...]}}.
+    Library changes run before item changes, so items can be added to a new library; setlist
+    entries are scores (not bookmarks). Safe while forScore is open."""
     return Library().preview(changeset).to_dict()
 
 
@@ -121,7 +125,9 @@ def apply_changeset(
     preview, tap Save), then call `verify_import`. Changes CSV cannot carry are listed under
     `skipped`. method "direct" writes the database itself (unsupported by forScore); it only
     works if the user turned on direct writes themselves, needs forScore quit, and should only
-    be used for skipped changes such as library membership or composer sort names."""
+    be used for skipped changes such as library membership or composer sort names, and for
+    creating, renaming, filling or deleting libraries and setlists (which always need it).
+    Deleting a library keeps its scores."""
     library = Library()
     report = library.apply(changeset, method=method) if confirm else library.preview(changeset)
     return report.to_dict()

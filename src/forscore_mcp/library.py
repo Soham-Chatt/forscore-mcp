@@ -14,6 +14,7 @@ from . import csvimport, paths, safety, syncfiles
 from .audit import AuditReport
 from .audit import run as run_audit
 from .db import connect, require_integrity, snapshot, transaction
+from .errors import ChangesetError
 from .models import FIELDS, Item, ItemKind, MetaKind, MetaValue, Setlist
 from .repository import Store
 
@@ -128,6 +129,12 @@ class Library:
             report = self._apply_direct(data)
             report.extra = {"method": "direct", "warning": safety.DIRECT_WRITE_WARNING}
             return report
+        if cs.parse(data).changes_collections:
+            raise ChangesetError(
+                "Creating, renaming, filling or deleting libraries and setlists needs method "
+                "'direct': forScore's CSV import cannot do it. Direct writes must be on and "
+                "forScore quit."
+            )
         report = self.preview(data)
         report.pruned = {}  # the CSV import cannot delete values; forScore hides unused ones
         skipped: dict[str, list[str]] = {}
@@ -207,16 +214,34 @@ class Library:
             backup = safety.create_backup(conn, self.backup_dir, self.sync_dir)
             try:
                 with transaction(conn):
-                    report = cs.run(Store(conn), changeset, dry_run=False)
+                    store = Store(conn)
+                    report = cs.run(store, changeset, dry_run=False)
                     require_integrity(conn)
                     report.sync_files_updated = sum(
                         syncfiles.update(self.sync_dir, score) for score in report.updated
-                    )
+                    ) + self._write_collection_files(store, report.file_changes)
             except BaseException:
                 safety.restore_sync_files(backup, self.sync_dir)
                 raise
         report.backup = backup.id
         return report
+
+    def _write_collection_files(self, store: Store, changes: list[cs.FileChange]) -> int:
+        """Write the .lib/.set files for changed libraries and setlists, in order.
+
+        forScore notices added, replaced and removed files on its next launch and syncs them.
+        """
+        for suffix, old, new in changes:
+            if new is None:
+                syncfiles.remove_collection(self.sync_dir, suffix, old or "")
+                continue
+            record = (
+                store.library_record(new)
+                if suffix == syncfiles.LIBRARY_SUFFIX
+                else store.setlist_record(new)
+            )
+            syncfiles.write_collection(self.sync_dir, suffix, record, old_title=old)
+        return len(changes)
 
     def backup(self) -> safety.Backup:
         with closing(connect(self.path)) as conn:

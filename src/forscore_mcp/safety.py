@@ -28,6 +28,9 @@ DIRECT_WRITE_WARNING = (
 )
 BACKUP_NAME = "library.4sl"
 SYNC_BACKUP = "Sync"
+# Marks backups that include library and setlist files; older backups only hold score files,
+# so restoring one must not remove library/setlist files.
+COLLECTIONS_MARKER = ".includes-libraries-and-setlists"
 
 
 def forscore_running() -> bool:
@@ -88,7 +91,7 @@ def create_backup(
     conn: sqlite3.Connection, directory: Path, sync_dir: Path | None = None
 ) -> Backup:
     """Snapshot the database (via SQLite's backup API, so WAL pages are included) and,
-    if given, the per-score sync files."""
+    if given, the sync files (scores, libraries, setlists)."""
     backup_id = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     target = directory / backup_id / BACKUP_NAME
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -97,6 +100,7 @@ def create_backup(
     dest.close()
     if sync_dir is not None and sync_dir.is_dir():
         syncfiles.copy_dir(sync_dir, target.parent / SYNC_BACKUP)
+        (target.parent / SYNC_BACKUP / COLLECTIONS_MARKER).touch()
     return Backup(backup_id, target)
 
 
@@ -126,4 +130,4 @@ def restore_backup(backup: Backup, conn: sqlite3.Connection, sync_dir: Path | No
 def restore_sync_files(backup: Backup, sync_dir: Path | None) -> None:
     saved = backup.path.parent / SYNC_BACKUP
     if sync_dir is not None and saved.is_dir():
-        syncfiles.copy_dir(saved, sync_dir)
+        syncfiles.copy_dir(saved, sync_dir, mirror=(saved / COLLECTIONS_MARKER).exists())

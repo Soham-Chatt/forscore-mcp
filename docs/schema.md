@@ -21,9 +21,31 @@ the store, and refuses to work with a store that does not match.
 | Item | `ZITEM` | parent of Score and Bookmark |
 | Score | `ZITEM` (`Z_ENT` = Score) | one PDF |
 | Bookmark | `ZITEM` (`Z_ENT` = Bookmark) | page range within a score: `ZSCORE` → parent, `ZSTARTPAGE`/`ZENDPAGE`; `ZPATH` repeats the parent's PDF |
-| Library | `ZLIBRARY` (`ZTITLE`) | membership through `Z_4LIBRARIES`, like metadata values |
-| Setlist | `ZSETLIST` (`ZTITLE`, `ZUUID`) | entries are `ZCYLON` rows (entity "Cylon"): `ZITEM`, `ZSETLIST`, ordered by `Z_FOK_SETLIST` |
+| Library | `ZLIBRARY` (`ZTITLE`, `ZINDEX` = menu position) | membership through `Z_4LIBRARIES`, like metadata values |
+| Setlist | `ZSETLIST` (`ZTITLE`, `ZUUID`, `ZINDEX`/`ZMENUINDEX`) | entries are `ZCYLON` rows (entity "Cylon"), below |
 | Meta | `ZMETA` | parent of Composer, Genre, Keyword, Label, Difficulty, Rating; new rows take `Z_MAX + 1` of **Meta** |
+
+## Libraries and setlists
+
+Observed in forScore 15.2 by creating, renaming and deleting them in the app:
+
+- **Create library:** a `ZLIBRARY` row (`Z_PK` = `Z_MAX + 1` of Library, `Z_OPT` 1,
+  `ZINDEX` = next position, `ZTITLE`) and the sync file `<title>.lib`.
+- **Create setlist:** a `ZSETLIST` row (`ZUUID` a new upper-case UUID, `ZINDEX` and `ZMENUINDEX`
+  the next position) and `<title>.set`. Each entry is a `ZCYLON` row: `ZITEM` (the item),
+  `Z4_ITEM` (the item's entity, Score or Bookmark), `ZSETLIST`, `Z_FOK_SETLIST` (order; the
+  app spaces entries 1024 apart), `ZSHUFFLE` (a random 16-bit number) and its own `ZUUID`.
+- **Rename:** `ZTITLE` changes and `Z_OPT` goes up by one; the old sync file is deleted and a
+  new one is written under the new title (it gets a new CloudKit record).
+- **Delete library:** the row and its `Z_4LIBRARIES` links go; the scores stay. The `.lib`
+  file is deleted.
+
+The tool does the same with direct writes (`libraries` and `setlists` changeset sections) and
+also rewrites the `.itm` files of scores whose libraries changed. Tested: with forScore quit,
+the tool created a library and renamed a library and a setlist; on its next launch forScore
+showed them, rewrote the new files, gave them CloudKit records and dropped the old files'
+records without bringing them back. Setlist entries for bookmarks are not written by the tool
+(their `.set` entry format is unverified).
 
 ## Item columns used
 
@@ -77,11 +99,16 @@ The metadata keys this tool writes are:
   `Last Page` and the rest are left alone.
 - Lists are joined with ", ", and an empty value removes the key.
 
-Other files in `Sync/`: `<name>.lib` per library (`title`, `index`); `<name>.set` per setlist
-(`title`, `menuIndex`, `items` of `{FilePath, Identifier, Title}`).
+Other files in `Sync/`: `<title>.lib` per library (`title`, `index`); `<title>.set` per setlist
+(`title`, `menuIndex`, `items` of `{FilePath, Title, Identifier}`, where `Identifier` is the
+entry's `ZCYLON.ZUUID`, not the score's). Both also carry `kRecoverableDestination` (4) and
+`kRecoverablePaddedKeys` (the data keys: `index, title`; `items, lastPlayed, library,
+menuIndex, title`).
 
 forScore notices changed sync files through `.syncFolderState`, which lists each file's size and
-modification time.
+modification time, and maps each file to its CloudKit record in `.syncFolderIDs` (an
+NSKeyedArchiver plist). The tool never edits either: files it adds or removes while forScore
+is quit are picked up on the next launch.
 
 Editing only the database leaves the sync files stale, so other devices never see the change.
 In practice, after database-only edits a synced iPad kept showing the old values for every
