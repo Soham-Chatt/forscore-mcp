@@ -17,7 +17,7 @@ is already consistent.
 | Composer sort name | How forScore files the composer, normally the surname (`Beethoven` for Ludwig van Beethoven). Fix compound or unusual surnames with `sort_names`: `Vaughan Williams`, `Lloyd Webber`, `Rimsky-Korsakov`; group or alias names sort as written without a leading article. | |
 | Bookmarks | A piece inside a collection (e.g. *Kinderszenen › Träumerei*) gets the same rules as a score: its own title, composer, reference (`Op. 15 No. 7`), key. | |
 | Rating, difficulty, duration | Personal (rating 1–5, difficulty 1–3) or performance-specific (`m:ss`); set only when the user gives them. | |
-| Labels, libraries, folders, setlists | The user's own organisation; change only when asked. Libraries must already exist in forScore. | |
+| Labels, libraries, folders, setlists | The user's own organisation; change only when asked. Libraries split the library by kind of material (e.g. Repertoire vs Technique), setlists collect scores for a purpose (a concert, a student, lesson ideas). Creating, renaming or deleting libraries and setlists needs direct writes (step 7). | |
 
 ## Workflow
 
@@ -37,7 +37,8 @@ is already consistent.
    (CSV) › Import, tap the file, check forScore's preview and tap Save.
 6. When the user says they saved, call `verify_import` and report the result. If something is
    wrong, `undo_import` creates a CSV that restores the previous values.
-7. Skipped changes (scores with bookmarks, library membership, composer sort names): ask the
+7. Skipped changes (scores with bookmarks, library membership, composer sort names) and
+   library or setlist changes (the changeset's `libraries` and `setlists` sections): ask the
    user to make them in forScore. Only if the user has turned on direct writes themselves, and agrees, use
    `apply_changeset(method="direct")`. It needs forScore quit on the Mac, and it is not
    supported by forScore.

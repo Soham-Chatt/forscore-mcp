@@ -15,7 +15,7 @@ class MetaKind(StrEnum):
     GENRES = "genres"
     TAGS = "tags"
     LABELS = "labels"
-    LIBRARIES = "libraries"  # existing libraries only; created and renamed in forScore
+    LIBRARIES = "libraries"  # created/renamed/deleted via a changeset's "libraries" section
 
 
 class ItemKind(StrEnum):

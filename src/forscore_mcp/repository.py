@@ -6,10 +6,12 @@ Writes here are low-level and do no safety checks of their own; callers go throu
 
 from __future__ import annotations
 
+import random
 import re
 import sqlite3
 from collections import defaultdict
 from collections.abc import Iterable
+from uuid import uuid4
 
 from . import keys
 from .db import core_data_now
@@ -27,6 +29,7 @@ from .models import (
 )
 from .schema import (
     ITEM_TABLE,
+    LIBRARY_TABLE,
     META_TABLE,
     SETLIST_ENTRY_TABLE,
     SETLIST_TABLE,
@@ -35,6 +38,7 @@ from .schema import (
 from .sorttitle import sort_title
 
 _PATH_SEPARATOR = re.compile(r"\s*[›>]\s*")
+_ORDER_STEP = 1024  # forScore spaces setlist entries (Z_FOK_SETLIST) 1024 apart
 _SCALE_MAX = {"rating": MAX_RATING, "difficulty": MAX_DIFFICULTY}
 
 
@@ -268,7 +272,10 @@ class Store:
         Returns the affected items, or None if ``old`` is gone but ``new`` exists (already done).
         """
         if kind is MetaKind.LIBRARIES:
-            raise ChangesetError("Rename libraries in forScore itself.")
+            raise ChangesetError(
+                "Rename libraries with the changeset's 'libraries' section "
+                '({"libraries": {"rename": {"Old": "New"}}}).'
+            )
         old_pk = self._meta_pk(kind, old)
         if old_pk is None:
             if self._meta_pk(kind, new) is not None:
@@ -317,6 +324,204 @@ class Store:
             self._delete_meta(kind, meta_pk)
         return [value for _, value in orphans]
 
+    # ---- libraries and setlists --------------------------------------------------------
+    # Each also has a sync file (<title>.lib / <title>.set); see `library_record` and
+    # `setlist_record`, which give their contents. Titles name those files, so they are unique.
+
+    def library_record(self, title: str) -> dict[str, object]:
+        pk = self._library_pk(title)
+        if pk is None:
+            raise NotFoundError(f"No library called {title!r}.")
+        (index,) = self.conn.execute(
+            f"SELECT ZINDEX FROM {LIBRARY_TABLE} WHERE Z_PK = ?", (pk,)
+        ).fetchone()
+        return {"title": title, "index": index or 0}
+
+    def create_library(self, title: str) -> bool:
+        """Create an empty library. Returns False if it already exists."""
+        title = _collection_title(title, "library")
+        if self._library_pk(title) is not None:
+            return False
+        self._require_free(LIBRARY_TABLE, self.schema.library_entity, title, "library")
+        (index,) = self.conn.execute(
+            f"SELECT MAX(COALESCE(MAX(ZINDEX), -1), COUNT(*) - 1) + 1 FROM {LIBRARY_TABLE} "
+            "WHERE Z_ENT = ?",
+            (self.schema.library_entity,),
+        ).fetchone()
+        pk = self._next_pk("Library", LIBRARY_TABLE)
+        self.conn.execute(
+            f"INSERT INTO {LIBRARY_TABLE} (Z_PK, Z_ENT, Z_OPT, ZINDEX, ZTITLE) "
+            "VALUES (?, ?, 1, ?, ?)",
+            (pk, self.schema.library_entity, index, title),
+        )
+        return True
+
+    def rename_library(self, old: str, new: str) -> set[int] | None:
+        """Rename a library; returns its members, or None if already renamed."""
+        new = _collection_title(new, "library")
+        pk = self._library_pk(old)
+        if pk is None:
+            if self._library_pk(new) is not None:
+                return None
+            raise NotFoundError(f"No library called {old!r}.")
+        if old != new:
+            self._require_free(LIBRARY_TABLE, self.schema.library_entity, new, "library", pk)
+        self.conn.execute(
+            f"UPDATE {LIBRARY_TABLE} SET ZTITLE = ?, Z_OPT = COALESCE(Z_OPT, 0) + 1 WHERE Z_PK = ?",
+            (new, pk),
+        )
+        return self._items_with(MetaKind.LIBRARIES, pk)
+
+    def delete_library(self, title: str) -> set[int]:
+        """Delete a library (not its scores); returns the items that were in it."""
+        pk = self._library_pk(title)
+        if pk is None:
+            raise NotFoundError(f"No library called {title!r}.")
+        k = self.schema.kinds[MetaKind.LIBRARIES]
+        members = self._items_with(MetaKind.LIBRARIES, pk)
+        self.conn.execute(f"DELETE FROM {k.join_table} WHERE {k.join_meta} = ?", (pk,))
+        self.conn.execute(f"DELETE FROM {LIBRARY_TABLE} WHERE Z_PK = ?", (pk,))
+        return members
+
+    def setlist_record(self, title: str) -> dict[str, object]:
+        pk = self._setlist_pk(title)
+        if pk is None:
+            raise NotFoundError(f"No setlist called {title!r}.")
+        (menu_index,) = self.conn.execute(
+            f"SELECT ZMENUINDEX FROM {SETLIST_TABLE} WHERE Z_PK = ?", (pk,)
+        ).fetchone()
+        entries = self.conn.execute(
+            f"SELECT e.ZUUID, i.ZTITLE, i.ZPATH FROM {SETLIST_ENTRY_TABLE} e "
+            f"JOIN {ITEM_TABLE} i ON i.Z_PK = e.ZITEM WHERE e.ZSETLIST = ? "
+            "ORDER BY e.Z_FOK_SETLIST",
+            (pk,),
+        ).fetchall()
+        items = [
+            {"FilePath": path, "Title": item_title, "Identifier": entry}
+            for entry, item_title, path in entries
+        ]
+        return {"title": title, "menuIndex": menu_index or 0, "items": items}
+
+    def create_setlist(self, title: str, item_pks: list[int]) -> bool:
+        """Create a setlist with these scores in order. Returns False if it already exists."""
+        title = _collection_title(title, "setlist")
+        if self._setlist_pk(title) is not None:
+            return False
+        self._require_free(SETLIST_TABLE, self.schema.setlist_entity, title, "setlist")
+        (index,) = self.conn.execute(
+            f"SELECT MAX(COALESCE(MAX(ZMENUINDEX), -1), COUNT(*) - 1) + 1 FROM {SETLIST_TABLE}"
+        ).fetchone()
+        pk = self._next_pk("Setlist", SETLIST_TABLE)
+        self.conn.execute(
+            f"INSERT INTO {SETLIST_TABLE} (Z_PK, Z_ENT, Z_OPT, ZINDEX, ZMENUINDEX, ZTITLE, ZUUID) "
+            "VALUES (?, ?, 1, ?, ?, ?, ?)",
+            (pk, self.schema.setlist_entity, index, index, title, _new_uuid()),
+        )
+        self._insert_entries(pk, item_pks)
+        return True
+
+    def rename_setlist(self, old: str, new: str) -> bool:
+        """Rename a setlist. Returns False if it was already renamed."""
+        new = _collection_title(new, "setlist")
+        pk = self._setlist_pk(old)
+        if pk is None:
+            if self._setlist_pk(new) is not None:
+                return False
+            raise NotFoundError(f"No setlist called {old!r}.")
+        if old != new:
+            self._require_free(SETLIST_TABLE, self.schema.setlist_entity, new, "setlist", pk)
+        self.conn.execute(
+            f"UPDATE {SETLIST_TABLE} SET ZTITLE = ?, Z_OPT = COALESCE(Z_OPT, 0) + 1 WHERE Z_PK = ?",
+            (new, pk),
+        )
+        return True
+
+    def set_setlist_items(self, title: str, item_pks: list[int]) -> bool:
+        """Replace a setlist's entries. Returns False if it already had exactly these."""
+        pk = self._setlist_pk(title)
+        if pk is None:
+            raise NotFoundError(f"No setlist called {title!r}.")
+        current = [
+            item
+            for (item,) in self.conn.execute(
+                f"SELECT ZITEM FROM {SETLIST_ENTRY_TABLE} WHERE ZSETLIST = ? "
+                "ORDER BY Z_FOK_SETLIST",
+                (pk,),
+            )
+        ]
+        if current == item_pks:
+            return False
+        self.conn.execute(f"DELETE FROM {SETLIST_ENTRY_TABLE} WHERE ZSETLIST = ?", (pk,))
+        self._insert_entries(pk, item_pks)
+        self.conn.execute(
+            f"UPDATE {SETLIST_TABLE} SET Z_OPT = COALESCE(Z_OPT, 0) + 1 WHERE Z_PK = ?", (pk,)
+        )
+        return True
+
+    def delete_setlist(self, title: str) -> None:
+        pk = self._setlist_pk(title)
+        if pk is None:
+            raise NotFoundError(f"No setlist called {title!r}.")
+        self.conn.execute(f"DELETE FROM {SETLIST_ENTRY_TABLE} WHERE ZSETLIST = ?", (pk,))
+        self.conn.execute(f"DELETE FROM {SETLIST_TABLE} WHERE Z_PK = ?", (pk,))
+
+    def _insert_entries(self, setlist_pk: int, item_pks: list[int]) -> None:
+        s = self.schema
+        for position, item_pk in enumerate(item_pks, start=1):
+            (ent,) = self.conn.execute(
+                f"SELECT Z_ENT FROM {ITEM_TABLE} WHERE Z_PK = ?", (item_pk,)
+            ).fetchone()
+            if ent != s.score_entity:
+                raise ChangesetError(
+                    "Setlists can only be given scores here; add bookmarks to setlists in "
+                    "forScore itself."
+                )
+            self.conn.execute(
+                f"INSERT INTO {SETLIST_ENTRY_TABLE} (Z_PK, Z_ENT, Z_OPT, ZSHUFFLE, ZITEM, "
+                f"{s.entry_item_entity_column}, ZSETLIST, Z_FOK_SETLIST, ZUUID) "
+                "VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?)",
+                (
+                    self._next_pk("Cylon", SETLIST_ENTRY_TABLE), s.entry_entity,
+                    random.randrange(1 << 16), item_pk, ent, setlist_pk,
+                    position * _ORDER_STEP, _new_uuid(),
+                ),
+            )  # fmt: skip
+
+    def _library_pk(self, title: str) -> int | None:
+        row = self.conn.execute(
+            f"SELECT Z_PK FROM {LIBRARY_TABLE} WHERE Z_ENT = ? AND ZTITLE = ?",
+            (self.schema.library_entity, title),
+        ).fetchone()
+        return row[0] if row else None
+
+    def _setlist_pk(self, title: str) -> int | None:
+        row = self.conn.execute(
+            f"SELECT Z_PK FROM {SETLIST_TABLE} WHERE ZTITLE = ?", (title,)
+        ).fetchone()
+        return row[0] if row else None
+
+    def _require_free(
+        self, table: str, entity: int, title: str, what: str, own_pk: int | None = None
+    ) -> None:
+        """Titles name sync files, so they must be unique, ignoring case (as macOS does)."""
+        row = self.conn.execute(
+            f"SELECT ZTITLE FROM {table} WHERE Z_ENT = ? AND ZTITLE = ? COLLATE NOCASE "
+            "AND Z_PK IS NOT ?",
+            (entity, title, own_pk),
+        ).fetchone()
+        if row:
+            raise ChangesetError(f"There is already a {what} called {row[0]!r}.")
+
+    def _next_pk(self, entity_name: str, table: str) -> int:
+        """Next primary key for an entity; never below the highest one in use."""
+        (z_max,) = self.conn.execute(
+            "SELECT Z_MAX FROM Z_PRIMARYKEY WHERE Z_NAME = ?", (entity_name,)
+        ).fetchone()
+        (used,) = self.conn.execute(f"SELECT COALESCE(MAX(Z_PK), 0) FROM {table}").fetchone()
+        pk = max(z_max or 0, used) + 1
+        self.conn.execute("UPDATE Z_PRIMARYKEY SET Z_MAX = ? WHERE Z_NAME = ?", (pk, entity_name))
+        return pk
+
     def touch(self, pks: Iterable[int]) -> None:
         """Bump Core Data's version and modification date on changed items."""
         now = core_data_now()
@@ -357,7 +562,10 @@ class Store:
         if existing is not None:
             return existing
         if kind is MetaKind.LIBRARIES:
-            raise ChangesetError(f"No library called {value!r}; create it in forScore first.")
+            raise ChangesetError(
+                f"No library called {value!r}; create it first with the changeset's "
+                '\'libraries\' section ({"libraries": {"create": ["..."]}}).'
+            )
         k = self.schema.kinds[kind]
         pk = self._next_meta_pk()
         columns: dict[str, object] = {"Z_PK": pk, "Z_ENT": k.entity, "Z_OPT": 1}
@@ -391,3 +599,18 @@ class Store:
 
 def _last_name(name: str) -> str:
     return name.split()[-1]
+
+
+def _new_uuid() -> str:
+    return str(uuid4()).upper()
+
+
+def _collection_title(title: str, what: str) -> str:
+    """A library or setlist title; it becomes a sync file name, so no path characters."""
+    title = title.strip()
+    if not title or title.startswith(".") or any(c in title for c in "/:\\"):
+        raise ChangesetError(
+            f"{title!r} cannot be a {what} name: it must be non-empty, not start with '.', and "
+            "not contain '/', ':' or '\\'."
+        )
+    return title

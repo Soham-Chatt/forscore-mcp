@@ -28,9 +28,11 @@ REQUIRED_COLUMNS = {
         "Z_PK", "Z_ENT", "Z_OPT", "ZLAST", "ZVALUE", "ZVALUE1", "ZVALUE2", "ZVALUE3", "ZVALUE4",
         "ZVALUE5",
     ),
-    LIBRARY_TABLE: ("Z_PK", "Z_ENT", "ZTITLE"),
-    SETLIST_TABLE: ("Z_PK", "ZTITLE", "ZUUID"),
-    SETLIST_ENTRY_TABLE: ("ZITEM", "ZSETLIST", "Z_FOK_SETLIST"),
+    LIBRARY_TABLE: ("Z_PK", "Z_ENT", "Z_OPT", "ZINDEX", "ZTITLE"),
+    SETLIST_TABLE: ("Z_PK", "Z_ENT", "Z_OPT", "ZINDEX", "ZMENUINDEX", "ZTITLE", "ZUUID"),
+    SETLIST_ENTRY_TABLE: (
+        "Z_PK", "Z_ENT", "Z_OPT", "ZSHUFFLE", "ZITEM", "ZSETLIST", "Z_FOK_SETLIST", "ZUUID",
+    ),
 }  # fmt: skip
 
 # Per kind: Core Data entity, table and column holding its text, join-table suffix.
@@ -71,6 +73,10 @@ class Schema:
     meta_entity: int
     kinds: dict[MetaKind, KindSchema]
     scales: dict[str, ScaleSchema]
+    library_entity: int
+    setlist_entity: int
+    entry_entity: int  # "Cylon": one row per setlist entry
+    entry_item_entity_column: str  # ZCYLON column holding the entry's item entity (Z4_ITEM)
 
     @classmethod
     def load(cls, conn: sqlite3.Connection) -> Schema:
@@ -101,7 +107,12 @@ class Schema:
             name: ScaleSchema(entity(ent), value_column, item_column)
             for name, (ent, value_column, item_column) in _SCALE_LAYOUT.items()
         }
-        return cls(item, entity("Score"), entity("Bookmark"), entity("Meta"), kinds, scales)
+        entry_item_entity = f"Z{item}_ITEM"
+        _require_columns(conn, SETLIST_ENTRY_TABLE, (entry_item_entity,))
+        return cls(
+            item, entity("Score"), entity("Bookmark"), entity("Meta"), kinds, scales,
+            entity("Library"), entity("Setlist"), entity("Cylon"), entry_item_entity,
+        )  # fmt: skip
 
 
 def _columns(conn: sqlite3.Connection, table: str) -> list[str]:

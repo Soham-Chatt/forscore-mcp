@@ -8,7 +8,7 @@
 
 *writes (needs `confirm=true`)*
 
-Write an approved changeset. Without confirm=true this only previews. method "csv" (default, supported by forScore): creates an import CSV and sends it to forScore; tell the user the `next_step` (import it in Backups › Metadata, check forScore's preview, tap Save), then call `verify_import`. Changes CSV cannot carry are listed under `skipped`. method "direct" writes the database itself (unsupported by forScore); it only works if the user turned on direct writes themselves, needs forScore quit, and should only be used for skipped changes such as library membership or composer sort names.
+Write an approved changeset. Without confirm=true this only previews. method "csv" (default, supported by forScore): creates an import CSV and sends it to forScore; tell the user the `next_step` (import it in Backups › Metadata, check forScore's preview, tap Save), then call `verify_import`. Changes CSV cannot carry are listed under `skipped`. method "direct" writes the database itself (unsupported by forScore); it only works if the user turned on direct writes themselves, needs forScore quit, and should only be used for skipped changes such as library membership or composer sort names, and for creating, renaming, filling or deleting libraries and setlists (which always need it). Deleting a library keeps its scores.
 
 | Parameter | Type | Default |
 |---|---|---|
@@ -113,7 +113,7 @@ List every composer, genre, tag, label or library in use, with usage counts (and
 
 *read-only*
 
-Dry-run a changeset on a copy of the library and return the per-item diff. Format: {"renames": {"composers": {"Old": "New"}}, "sort_names": {"Composer": "Sort"}, "items": [{"match": "<uuid, title or 'Score › Bookmark'>", "set": {"title", "reference", "key", "rating" (0-5), "difficulty" (0-3), "duration" ("m:ss"), "composers", "genres", "tags", "labels", "libraries"}, "add": {"tags": [...]}, "remove": {...}}], "prune": true}. Safe while forScore is open.
+Dry-run a changeset on a copy of the library and return the per-item diff. Format: {"renames": {"composers": {"Old": "New"}}, "sort_names": {"Composer": "Sort"}, "items": [{"match": "<uuid, title or 'Score › Bookmark'>", "set": {"title", "reference", "key", "rating" (0-5), "difficulty" (0-3), "duration" ("m:ss"), "composers", "genres", "tags", "labels", "libraries"}, "add": {"tags": [...]}, "remove": {...}}], "prune": true, "libraries": {"create": [...], "rename": {"Old": "New"}, "delete": [...]}, "setlists": {"create": {"Title": ["<score match>", ...]}, "rename": {"Old": "New"}, "set": {"Title": [...]} (replaces the entries, in order), "delete": [...]}}. Library changes run before item changes, so items can be added to a new library; setlist entries are scores (not bookmarks). Safe while forScore is open.
 
 | Parameter | Type | Default |
 |---|---|---|
