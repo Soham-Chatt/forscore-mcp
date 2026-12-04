@@ -1,4 +1,4 @@
-"""Creating, renaming, filling and deleting libraries and setlists (direct writes)."""
+"""Creating, renaming, filling and deleting libraries, setlists and bookmarks (direct writes)."""
 
 import sqlite3
 from pathlib import Path
@@ -125,9 +125,19 @@ def test_setlist_lifecycle(library: Library) -> None:
     assert entries(library, "Student A") == []
 
 
-def test_setlists_take_scores_only(library: Library) -> None:
-    with pytest.raises(ChangesetError, match="bookmarks"):
-        library.preview({"setlists": {"create": {"X": ["Kinderszenen › Träumerei"]}}})
+def test_setlists_take_bookmarks(library: Library) -> None:
+    library.apply({"setlists": {"create": {"X": ["Fur Elise", "Kinderszenen › Träumerei"]}}})
+    assert [(e[1], e[2]) for e in entries(library, "X")] == [(6, "Fur Elise"), (5, "Träumerei")]
+    fur_elise, traumerei = sync_file(library, "X.set")["items"]
+    assert "Bookmark" not in fur_elise
+    assert traumerei == {
+        "FilePath": "Kinderszenen.pdf",
+        "Title": "Träumerei",
+        "Identifier": traumerei["Identifier"],
+        "First Page": "7",  # text, as forScore writes it
+        "Last Page": "7",
+        "Bookmark": "YES",
+    }
 
 
 def test_csv_method_refuses_collection_changes(safe_library: Library) -> None:
@@ -165,3 +175,81 @@ def test_restoring_an_old_backup_keeps_library_files(library: Library, tmp_path:
     library.apply({"libraries": {"create": ["Technique"]}})
     safety.restore_sync_files(backup, library.sync_dir)
     assert (library.sync_dir / "Technique.lib").exists()
+
+
+# ---- bookmarks -----------------------------------------------------------------------------
+
+
+def test_create_bookmark_like_forscore(library: Library) -> None:
+    report = library.apply(
+        {
+            "bookmarks": {"create": [{"score": "Kinderszenen", "title": "Von fremden Ländern",
+                                      "pages": "1-2"}]},
+            "items": [{"match": "Kinderszenen › Von fremden Ländern", "set": {"difficulty": 2}}],
+        }
+    )  # fmt: skip
+    assert report.bookmarks == {"created": ["Kinderszenen › Von fremden Ländern (p. 1-2)"]}
+    assert report.changes["Kinderszenen › Von fremden Ländern"]["difficulty"] == [None, 2]
+    item = library.item("Kinderszenen › Von fremden Ländern")
+    assert (item.kind, item.pages, item.path) == ("bookmark", "1-2", "Kinderszenen.pdf")
+    # starts with the score's composers and libraries, as in forScore
+    assert (item.composers, item.libraries) == (["Robert Schumann"], ["Lesson Materials"])
+    with sqlite3.connect(library.path) as conn:
+        (z_max,) = conn.execute("SELECT Z_MAX FROM Z_PRIMARYKEY WHERE Z_NAME = 'Item'").fetchone()
+        assert z_max == 6
+        (score_opt,) = conn.execute("SELECT Z_OPT FROM ZITEM WHERE Z_PK = 4").fetchone()
+        assert score_opt > 1  # the score changed too
+    entry = sync_file(library, "Kinderszenen.pdf.itm")["bookmarks"][1]
+    assert entry["Identifier"] == item.uuid
+    assert (entry["Title"], entry["First Page"], entry["Last Page"]) == (
+        "Von fremden Ländern", 1, 2,
+    )  # fmt: skip
+    assert (entry["Composer"], entry["Difficulty"]) == ("Robert Schumann", 2)
+    assert "FilePath" in entry["kRecoverablePaddedKeys"]
+    assert [d for d in library.sync_drift() if d.item == item.name] == []
+    again = {"bookmarks": {"create": [{"score": "Kinderszenen", "title": "Von fremden Ländern",
+                                       "pages": "1-2"}]}}  # fmt: skip
+    assert library.preview(again).empty  # idempotent
+
+
+def test_bookmark_pages_are_checked(library: Library, monkeypatch: pytest.MonkeyPatch) -> None:
+    def create(pages: object) -> dict:
+        return {"bookmarks": {"create": [{"score": "Kinderszenen", "title": "X", "pages": pages}]}}
+
+    for bad in ("0", "3-2", "two", True, None):
+        with pytest.raises(ChangesetError, match="pages"):
+            library.preview(create(bad))
+    with pytest.raises(ChangesetError, match="already has a bookmark"):
+        library.preview(
+            {"bookmarks": {"create": [{"score": "Kinderszenen", "title": "träumerei",
+                                       "pages": 8}]}}
+        )  # fmt: skip
+    with pytest.raises(ChangesetError, match="only be added to scores"):
+        library.preview(
+            {"bookmarks": {"create": [{"score": "Kinderszenen › Träumerei", "title": "X",
+                                       "pages": 1}]}}
+        )  # fmt: skip
+    monkeypatch.setattr(Library, "_page_count", lambda self, pdf: 12)
+    with pytest.raises(ChangesetError, match="has 12 pages"):
+        library.preview(create("12-13"))
+    assert not library.preview(create(12)).empty
+
+
+def test_delete_bookmark_from_setlists_and_sync_file(library: Library) -> None:
+    report = library.apply({"bookmarks": {"delete": ["Kinderszenen › Träumerei"]}})
+    assert report.bookmarks == {"deleted": ["Kinderszenen › Träumerei"]}
+    assert [i.name for i in library.items()] == [
+        "Fur Elise", "Kinderszenen", "Waltz in B Minor", "Wet Hands",
+    ]  # fmt: skip
+    assert [e[2] for e in entries(library, "Gig")] == ["Wet Hands"]
+    assert sync_file(library, "Gig.set")["items"][0]["Title"] == "Wet Hands"
+    assert sync_file(library, "Kinderszenen.pdf.itm")["bookmarks"] == []
+    with sqlite3.connect(library.path) as conn:
+        assert conn.execute("SELECT * FROM Z_4COMPOSERS WHERE Z_4ITEMS1 = 5").fetchall() == []
+    with pytest.raises(ChangesetError, match="Only bookmarks"):
+        library.preview({"bookmarks": {"delete": ["Kinderszenen"]}})
+
+
+def test_csv_method_refuses_bookmark_changes(safe_library: Library) -> None:
+    with pytest.raises(ChangesetError, match="needs method 'direct'"):
+        safe_library.apply({"bookmarks": {"delete": ["Kinderszenen › Träumerei"]}})

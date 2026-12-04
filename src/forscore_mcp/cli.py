@@ -258,7 +258,7 @@ def _read_json(file: str) -> Any:
 
 
 def _report(report: dict[str, Any]) -> tuple[Any, str]:
-    collections = {k: report.get(k, {}) for k in ("libraries", "setlists")}
+    collections = {k: report.get(k, {}) for k in ("libraries", "setlists", "bookmarks")}
     if not (
         report["changes"] or report["renamed"] or report["sort_names"] or report["pruned"]
         or any(collections.values())
@@ -266,7 +266,7 @@ def _report(report: dict[str, Any]) -> tuple[Any, str]:
         return report, "No changes."
     lines = []
     for kind, summary in collections.items():
-        what = kind[:-1] if kind == "setlists" else "library"
+        what = "library" if kind == "libraries" else kind[:-1]
         for title in summary.get("created", []):
             entries = summary["created"][title] if isinstance(summary["created"], dict) else []
             lines.append(

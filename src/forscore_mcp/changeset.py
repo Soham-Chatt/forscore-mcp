@@ -13,6 +13,9 @@ A changeset is JSON (see examples/changeset.example.json)::
          "remove": {"tags": ["Old tag"]}}
       ],
       "prune": true,                             # delete values left unused (default)
+      "bookmarks": {"create": [{"score": "Album für die Jugend", "title": "Soldatenmarsch",
+                                "pages": "2"}],                  # "7" or "7-9"
+                    "delete": ["Kinderszenen › Träumerei"]},
       "libraries": {"create": ["Technique"], "rename": {"Personal": "Repertoire"},
                     "delete": ["ABRSM - Grade 4"]},
       "setlists": {"create": {"Lesson ideas": ["Wet Hands", "<uuid>"]},
@@ -21,15 +24,18 @@ A changeset is JSON (see examples/changeset.example.json)::
                    "delete": ["Old setlist"]}
     }
 
-"scores" is accepted as an alias of "items". Library changes run first, then renames and sort
-names, so item entries may already use new libraries and names. Setlist changes run last;
-their entries are scores, matched like items. Library and setlist changes need direct writes
+"scores" is accepted as an alias of "items". Library changes run first, then bookmark
+deletions and creations, then renames and sort names, so item entries may already use new
+libraries, bookmarks and names. Setlist changes run last; their entries are scores or
+bookmarks, matched like items. Library, bookmark and setlist changes need direct writes
 (forScore's CSV import cannot make them).
 """
 
 from __future__ import annotations
 
+import re
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -40,6 +46,10 @@ from .syncfiles import LIBRARY_SUFFIX, SETLIST_SUFFIX
 
 _KINDS = {kind.value: kind for kind in MetaKind}
 _INT_FIELDS = {"rating": MAX_RATING, "difficulty": MAX_DIFFICULTY}
+_SECTIONS = {
+    "renames", "sort_names", "items", "scores", "prune", "libraries", "setlists", "bookmarks",
+}  # fmt: skip
+_PAGES = re.compile(r"^\s*(\d+)\s*(?:-\s*(\d+)\s*)?$")
 
 
 @dataclass(frozen=True)
@@ -65,6 +75,20 @@ class Collections:
 
 
 @dataclass(frozen=True)
+class NewBookmark:
+    score: str  # matched like an item
+    title: str
+    first: int
+    last: int
+
+
+@dataclass(frozen=True)
+class Bookmarks:
+    create: list[NewBookmark] = field(default_factory=list)
+    delete: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
 class Changeset:
     renames: dict[MetaKind, dict[str, str]] = field(default_factory=dict)
     sort_names: dict[str, str] = field(default_factory=dict)
@@ -72,11 +96,15 @@ class Changeset:
     prune: bool = True
     libraries: Collections = field(default_factory=Collections)
     setlists: Collections = field(default_factory=Collections)
+    bookmarks: Bookmarks = field(default_factory=Bookmarks)
 
     @property
-    def changes_collections(self) -> bool:
-        """True if it creates, renames, fills or deletes libraries or setlists."""
-        return not (self.libraries.empty and self.setlists.empty)
+    def needs_direct(self) -> bool:
+        """True if it changes libraries, setlists or bookmarks, which the CSV import cannot."""
+        return not (
+            self.libraries.empty and self.setlists.empty
+            and not self.bookmarks.create and not self.bookmarks.delete
+        )  # fmt: skip
 
 
 # A sync-file change for a library (".lib") or setlist (".set"): (suffix, old title, new
@@ -98,18 +126,21 @@ class Report:
     pruned: dict[str, list[str]] = field(default_factory=dict)
     libraries: dict[str, Any] = field(default_factory=dict)
     setlists: dict[str, Any] = field(default_factory=dict)
+    bookmarks: dict[str, Any] = field(default_factory=dict)
     backup: str | None = None
     sync_files_updated: int = 0
     updated: list[Item] = field(default_factory=list, repr=False)  # after-state, not serialised
     previous: list[Item] = field(default_factory=list, repr=False)  # before-state of the same
     extra: dict[str, Any] = field(default_factory=dict)  # write-method details (CSV import...)
     file_changes: list[FileChange] = field(default_factory=list, repr=False)
+    added_bookmarks: list[Item] = field(default_factory=list, repr=False)
+    removed_bookmarks: list[Item] = field(default_factory=list, repr=False)
 
     @property
     def empty(self) -> bool:
         return not (
             self.changes or self.renamed or self.sort_names or self.pruned
-            or self.libraries or self.setlists
+            or self.libraries or self.setlists or self.bookmarks
         )  # fmt: skip
 
     def to_dict(self) -> dict[str, Any]:
@@ -122,6 +153,7 @@ class Report:
             "pruned": self.pruned,
             **({"libraries": self.libraries} if self.libraries else {}),
             **({"setlists": self.setlists} if self.setlists else {}),
+            **({"bookmarks": self.bookmarks} if self.bookmarks else {}),
             "backup": self.backup,
             "sync_files_updated": self.sync_files_updated,
             **self.extra,
@@ -131,11 +163,7 @@ class Report:
 def parse(data: Any) -> Changeset:
     if not isinstance(data, dict):
         raise ChangesetError("A changeset must be a JSON object.")
-    _only(
-        data,
-        {"renames", "sort_names", "items", "scores", "prune", "libraries", "setlists"},
-        "changeset",
-    )
+    _only(data, _SECTIONS, "changeset")
     if "items" in data and "scores" in data:
         raise ChangesetError("Use either 'items' or 'scores', not both.")
     renames = {
@@ -155,14 +183,22 @@ def parse(data: Any) -> Changeset:
         prune=prune,
         libraries=_parse_libraries(data.get("libraries", {})),
         setlists=_parse_setlists(data.get("setlists", {})),
+        bookmarks=_parse_bookmarks(data.get("bookmarks", {})),
     )
 
 
-def run(store: Store, changeset: Changeset, *, dry_run: bool) -> Report:
+PageCount = Callable[[str], int | None]  # PDF file name -> its number of pages, if known
+
+
+def run(
+    store: Store, changeset: Changeset, *, dry_run: bool, page_count: PageCount | None = None
+) -> Report:
     """Apply ``changeset`` to ``store`` (caller owns the transaction) and report the diff."""
     before = dict(zip(store.item_pks(), store.items(), strict=True))
     report = Report(dry_run=dry_run)
     touched: set[int] = _run_libraries(store, changeset.libraries, report)
+    deleted, created = _run_bookmarks(store, changeset.bookmarks, report, page_count)
+    touched = (touched - deleted) | created
 
     for kind, mapping in changeset.renames.items():
         for old, new in mapping.items():
@@ -196,6 +232,8 @@ def run(store: Store, changeset: Changeset, *, dry_run: bool) -> Report:
     _run_setlists(store, changeset.setlists, report)
 
     after = dict(zip(touched, store.items(touched), strict=True))
+    for pk in created:  # diffed against an empty bookmark: shows everything it starts with
+        before[pk] = Item(uuid=after[pk].uuid, title="", kind=after[pk].kind)
     changed = [pk for pk in store.item_pks() if pk in touched and after[pk] != before[pk]]
     names = Counter(after[pk].name for pk in changed)
     for pk in changed:
@@ -205,7 +243,40 @@ def run(store: Store, changeset: Changeset, *, dry_run: bool) -> Report:
     store.touch(changed)
     report.updated = [after[pk] for pk in changed]
     report.previous = [before[pk] for pk in changed]
+    report.added_bookmarks = [after[pk] for pk in changed if pk in created]
+    report.removed_bookmarks = [before[pk] for pk in deleted]
     return report
+
+
+def _run_bookmarks(
+    store: Store, change: Bookmarks, report: Report, page_count: PageCount | None
+) -> tuple[set[int], set[int]]:
+    """Delete, then create bookmarks; returns (deleted, created) primary keys."""
+    deleted: set[int] = set()
+    created: set[int] = set()
+    summary: dict[str, list[str]] = {}
+    for match in change.delete:
+        pk = store.find(match)
+        name = store.item(pk).name
+        for title in store.delete_bookmark(pk):
+            report.file_changes.append((SETLIST_SUFFIX, title, title))
+        deleted.add(pk)
+        summary.setdefault("deleted", []).append(name)
+    for new in change.create:
+        score_pk = store.find(new.score)
+        score = store.item(score_pk)
+        pages = page_count(score.path) if page_count and score.path else None
+        if pages is not None and new.last > pages:
+            raise ChangesetError(
+                f"{score.name!r} has {pages} pages; bookmark {new.title!r} ends on page {new.last}."
+            )
+        pk = store.create_bookmark(score_pk, new.title, new.first, new.last)
+        if pk is not None:
+            created.add(pk)
+            span = str(new.first) if new.first == new.last else f"{new.first}-{new.last}"
+            summary.setdefault("created", []).append(f"{score.name} › {new.title} (p. {span})")
+    report.bookmarks = summary
+    return deleted, created
 
 
 def _run_libraries(store: Store, change: Collections, report: Report) -> set[int]:
@@ -277,6 +348,37 @@ def _parse_setlists(value: Any) -> Collections:
         entries=entries("set"),
         delete=_str_list(data.get("delete", []), "setlists.delete"),
     )
+
+
+def _parse_bookmarks(value: Any) -> Bookmarks:
+    data = _dict(value, "bookmarks")
+    _only(data, {"create", "delete"}, "bookmarks")
+    create = data.get("create", [])
+    if not isinstance(create, list):
+        raise ChangesetError("bookmarks.create must be a list.")
+    return Bookmarks(
+        create=[_parse_new_bookmark(entry, i) for i, entry in enumerate(create)],
+        delete=_str_list(data.get("delete", []), "bookmarks.delete"),
+    )
+
+
+def _parse_new_bookmark(entry: Any, index: int) -> NewBookmark:
+    where = f"bookmarks.create[{index}]"
+    entry = _dict(entry, where)
+    _only(entry, {"score", "title", "pages"}, where)
+    score, title, pages = entry.get("score"), entry.get("title"), entry.get("pages")
+    if not isinstance(score, str) or not score.strip():
+        raise ChangesetError(f"{where}.score must be the score's UUID or title.")
+    if not isinstance(title, str) or not title.strip():
+        raise ChangesetError(f"{where}.title must be a non-empty string.")
+    match = _PAGES.match(str(pages)) if isinstance(pages, str | int) else None
+    if not match or isinstance(pages, bool):
+        raise ChangesetError(f'{where}.pages must look like "7" or "7-9".')
+    first = int(match[1])
+    last = int(match[2] or first)
+    if not 1 <= first <= last:
+        raise ChangesetError(f"{where}.pages: the first page must be 1 or more, up to the last.")
+    return NewBookmark(score, title.strip(), first, last)
 
 
 def _diff(before: Item, after: Item) -> dict[str, list[Any]]:

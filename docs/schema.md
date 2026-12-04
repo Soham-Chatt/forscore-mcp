@@ -44,8 +44,30 @@ The tool does the same with direct writes (`libraries` and `setlists` changeset 
 also rewrites the `.itm` files of scores whose libraries changed. Tested: with forScore quit,
 the tool created a library and renamed a library and a setlist; on its next launch forScore
 showed them, rewrote the new files, gave them CloudKit records and dropped the old files'
-records without bringing them back. Setlist entries for bookmarks are not written by the tool
-(their `.set` entry format is unverified).
+records without bringing them back.
+
+## Creating and deleting bookmarks
+
+Observed in forScore 15.2 by creating a bookmark (title and pages only) and adding it to a
+setlist in the app:
+
+- **Create:** a `ZITEM` row with `Z_ENT` = Bookmark, `Z_PK` = `Z_MAX + 1` of **Item** (shared
+  with scores), `Z_OPT` 1, `ZPLACEHOLDER` 0, `ZSTARTPAGE`/`ZENDPAGE`, `ZSCORE` (the score),
+  `ZPATH` (the score's PDF), `ZTITLE`, `ZSORTTITLE`, a new upper-case `ZUUID`; `ZADDED` and
+  `ZMODIFIED` stay NULL. It is linked to the score's composers, genres, keywords (tags) and
+  libraries, but not its difficulty. The score's `Z_OPT` goes up and `ZMODIFIED` changes. The
+  score's `.itm` gets an entry in `bookmarks`: `kRecoverablePaddedKeys` (a fixed list of 27
+  keys), `FilePath` (the PDF name in NFD), `Title`, `Identifier`, `First Page`/`Last Page`
+  (integers) and the inherited `Composer`, `Genre`, `Keyword`.
+- **In a setlist:** a `ZCYLON` row like a score's, with `Z4_ITEM` = Bookmark. Its `.set` item
+  adds `"Bookmark": "YES"` and `First Page`/`Last Page` as *strings*; `FilePath` is in NFD.
+
+The tool does the same (`bookmarks` changeset section). Deleting removes the row, its
+category links and setlist entries, and its entry in the score's `.itm`; bookmarks with
+recordings or audio tracks (`ZRECORDING`/`ZTRACK` rows) are refused. Tested with forScore
+quit: forScore showed tool-made bookmarks and opened them on the right pages, showed them in
+a tool-made setlist, rewrote the score's `.itm` with the same entries, and did not bring back
+a bookmark the tool had deleted.
 
 ## Item columns used
 
@@ -96,12 +118,13 @@ The metadata keys this tool writes are:
 - Bookmarks: an entry in their score's `bookmarks` array, matched by `Identifier` (the
   bookmark's `ZUUID`), with capitalised keys: `Title`, `Composer`, `Genre`, `Keyword`,
   `Label`, `Reference`, `Key`, `Rating`, `Difficulty`, `Minutes`, `Seconds`. `First Page`,
-  `Last Page` and the rest are left alone.
+  `Last Page` and the rest are left alone (except when the tool creates the bookmark).
 - Lists are joined with ", ", and an empty value removes the key.
 
 Other files in `Sync/`: `<title>.lib` per library (`title`, `index`); `<title>.set` per setlist
 (`title`, `menuIndex`, `items` of `{FilePath, Title, Identifier}`, where `Identifier` is the
-entry's `ZCYLON.ZUUID`, not the score's). Both also carry `kRecoverableDestination` (4) and
+entry's `ZCYLON.ZUUID`, not the score's; bookmark items add `Bookmark`, `First Page` and
+`Last Page`). Both also carry `kRecoverableDestination` (4) and
 `kRecoverablePaddedKeys` (the data keys: `index, title`; `items, lastPlayed, library,
 menuIndex, title`).
 

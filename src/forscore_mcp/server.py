@@ -108,10 +108,14 @@ def preview_changeset(changeset: dict[str, Any]) -> dict[str, Any]:
     "key", "rating" (0-5), "difficulty" (0-3), "duration" ("m:ss"), "composers", "genres",
     "tags", "labels", "libraries"}, "add": {"tags": [...]}, "remove": {...}}], "prune": true,
     "libraries": {"create": [...], "rename": {"Old": "New"}, "delete": [...]},
-    "setlists": {"create": {"Title": ["<score match>", ...]}, "rename": {"Old": "New"},
-    "set": {"Title": [...]} (replaces the entries, in order), "delete": [...]}}.
-    Library changes run before item changes, so items can be added to a new library; setlist
-    entries are scores (not bookmarks). Safe while forScore is open."""
+    "setlists": {"create": {"Title": ["<item match>", ...]}, "rename": {"Old": "New"},
+    "set": {"Title": [...]} (replaces the entries, in order), "delete": [...]},
+    "bookmarks": {"create": [{"score": "<score match>", "title": "...", "pages": "7" or "7-9"}],
+    "delete": ["Score › Bookmark", ...]}}.
+    Library and bookmark changes run before item changes, so items can be added to a new
+    library and a new bookmark can be given metadata ("match": "Score › Bookmark"); a new
+    bookmark starts with its score's composers, genres, tags and libraries. Setlist entries
+    are scores or bookmarks. Safe while forScore is open."""
     return Library().preview(changeset).to_dict()
 
 
@@ -126,8 +130,9 @@ def apply_changeset(
     `skipped`. method "direct" writes the database itself (unsupported by forScore); it only
     works if the user turned on direct writes themselves, needs forScore quit, and should only
     be used for skipped changes such as library membership or composer sort names, and for
-    creating, renaming, filling or deleting libraries and setlists (which always need it).
-    Deleting a library keeps its scores."""
+    creating or deleting bookmarks and creating, renaming, filling or deleting libraries and
+    setlists (which always need it). Deleting a library keeps its scores; deleting a bookmark
+    keeps the PDF's pages."""
     library = Library()
     report = library.apply(changeset, method=method) if confirm else library.preview(changeset)
     return report.to_dict()

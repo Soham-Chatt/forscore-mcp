@@ -6,6 +6,7 @@ score's file whenever it is edited in the app and notices changed files by size 
 (``.syncFolderState``). Edits made directly in the database must therefore also be written
 here, or other devices never see them. Bookmarks live inside their score's file, under
 ``bookmarks``, with capitalised keys and matched by ``Identifier`` (the bookmark's UUID).
+File paths inside sync files are in Unicode NFD, as macOS file names are.
 Libraries and setlists have one file each, ``<title>.lib`` and ``<title>.set``; renaming one
 replaces its file. forScore picks up added and removed files on its next launch.
 See docs/schema.md.
@@ -16,6 +17,7 @@ from __future__ import annotations
 import gzip
 import plistlib
 import shutil
+import unicodedata
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -72,6 +74,13 @@ BOOKMARK_FIELDS: dict[str, _Getter] = {
     "Keyword": lambda i: _join(i.tags),
     "Label": lambda i: _join(i.labels),
 }
+# Keys forScore writes into every bookmark entry alongside the data.
+_BOOKMARK_PADDED = [
+    "BPM", "Composer", "Difficulty", "Fadeout", "FilePath", "First Page", "Genre", "Identifier",
+    "Indent", "Key", "Keyword", "Label", "Last Page", "MIDI", "Minutes", "Pitch", "Presets",
+    "Rating", "Recordings", "Reference", "Seconds", "Shortcut", "Signature", "Title", "Tracks",
+    "Version", "Versions",
+]  # fmt: skip
 _LIST_FIELDS = {"composer", "genre", "keywords", "labels", "libraries", "keyword", "label"}
 
 
@@ -127,6 +136,51 @@ def update(directory: Path, item: Item) -> bool:
     return True
 
 
+def add_bookmark(directory: Path, bookmark: Item) -> bool:
+    """Add a new bookmark's entry to its score's sync file; `update` then fills in metadata.
+
+    Returns False if the score has no sync file yet (forScore writes it, bookmarks included).
+    """
+    path = path_for(directory, bookmark)
+    if path is None or not path.exists() or bookmark.pages is None:
+        return False
+    data = read(path)
+    bookmarks = data.setdefault("bookmarks", [])
+    if any(isinstance(b, dict) and b.get("Identifier") == bookmark.uuid for b in bookmarks):
+        return False
+    first, _, last = bookmark.pages.partition("-")
+    bookmarks.append(
+        {
+            "kRecoverablePaddedKeys": _BOOKMARK_PADDED,
+            "FilePath": _nfd(bookmark.path or ""),
+            "Title": bookmark.title,
+            "Identifier": bookmark.uuid,
+            "First Page": int(first),
+            "Last Page": int(last or first),
+        }
+    )
+    write(path, data)
+    return True
+
+
+def remove_bookmark(directory: Path, bookmark: Item) -> bool:
+    """Remove a deleted bookmark's entry from its score's sync file."""
+    path = path_for(directory, bookmark)
+    if path is None or not path.exists():
+        return False
+    data = read(path)
+    kept = [
+        b
+        for b in data.get("bookmarks", [])
+        if not (isinstance(b, dict) and b.get("Identifier") == bookmark.uuid)
+    ]
+    if len(kept) == len(data.get("bookmarks", [])):
+        return False
+    data["bookmarks"] = kept
+    write(path, data)
+    return True
+
+
 def drift(directory: Path, items: list[Item]) -> list[Drift]:
     """Fields where an item's sync file disagrees with the library (what other devices see)."""
     found = []
@@ -159,6 +213,9 @@ def write_collection(
     old = directory / f"{old_title or record['title']}{suffix}"
     data = read(old) if old.exists() else {}
     data |= record
+    for item in data.get("items", []):
+        if isinstance(item, dict) and isinstance(item.get("FilePath"), str):
+            item["FilePath"] = _nfd(item["FilePath"])
     data["kRecoverableDestination"] = 4
     data["kRecoverablePaddedKeys"] = _RECOVERABLE[suffix]
     new = directory / f"{record['title']}{suffix}"
@@ -186,6 +243,10 @@ def copy_dir(source: Path, target: Path, *, mirror: bool = False) -> None:
     for suffix in _SUFFIXES:
         for file in source.glob(f"*{suffix}"):
             shutil.copy2(file, target / file.name)
+
+
+def _nfd(path: str) -> str:
+    return unicodedata.normalize("NFD", path)
 
 
 def _entry(data: dict[str, Any], item: Item) -> tuple[dict[str, Any] | None, dict[str, _Getter]]:
