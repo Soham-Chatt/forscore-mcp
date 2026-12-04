@@ -15,9 +15,9 @@ is already consistent.
 | Genre | One style period: Baroque, Classical, Romantic, Impressionist, 20th Century, Contemporary, Soundtrack. Soundtrack covers game, film, TV and anime music. | |
 | Tags | The source franchise (Pokemon, Super Mario Galaxy, How to Train Your Dragon); exam syllabus (`ABRSM Grade 5`); type (`Etudes`, `Technique`, `Collection` for multi-piece books). | |
 | Composer sort name | How forScore files the composer, normally the surname (`Beethoven` for Ludwig van Beethoven). Fix compound or unusual surnames with `sort_names`: `Vaughan Williams`, `Lloyd Webber`, `Rimsky-Korsakov`; group or alias names sort as written without a leading article. | |
-| Bookmarks | A piece inside a collection (e.g. *Kinderszenen › Träumerei*) gets the same rules as a score: its own title, composer, reference (`Op. 15 No. 7`), key. | |
+| Bookmarks | A piece inside a collection (e.g. *Kinderszenen › Träumerei*) gets the same rules as a score: its own title, composer, reference (`Op. 15 No. 7`), key. A new bookmark starts with its score's tags, so replace a `Collection` tag. Create bookmarks only when asked, with the pages checked in the PDF (`bookmarks` section, direct writes, step 7). | |
 | Rating, difficulty, duration | Personal (rating 1–5, difficulty 1–3) or performance-specific (`m:ss`); set only when the user gives them. | |
-| Labels, libraries, folders, setlists | The user's own organisation; change only when asked. Libraries split the library by kind of material (e.g. Repertoire vs Technique), setlists collect scores for a purpose (a concert, a student, lesson ideas). Creating, renaming or deleting libraries and setlists needs direct writes (step 7). | |
+| Labels, libraries, folders, setlists | The user's own organisation; change only when asked. Libraries split the library by kind of material (e.g. Repertoire vs Technique), setlists collect scores for a purpose (a concert, a student, lesson ideas). Creating, renaming or deleting libraries and setlists needs direct writes (step 7). Setlists can hold scores and bookmarks. | |
 
 ## Workflow
 
@@ -38,7 +38,8 @@ is already consistent.
 6. When the user says they saved, call `verify_import` and report the result. If something is
    wrong, `undo_import` creates a CSV that restores the previous values.
 7. Skipped changes (scores with bookmarks, library membership, composer sort names) and
-   library or setlist changes (the changeset's `libraries` and `setlists` sections): ask the
+   library, setlist and bookmark changes (the changeset's `libraries`, `setlists` and
+   `bookmarks` sections): ask the
    user to make them in forScore. Only if the user has turned on direct writes themselves, and agrees, use
    `apply_changeset(method="direct")`. It needs forScore quit on the Mac, and it is not
    supported by forScore.

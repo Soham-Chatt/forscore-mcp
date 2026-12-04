@@ -40,6 +40,10 @@ from .sorttitle import sort_title
 _PATH_SEPARATOR = re.compile(r"\s*[›>]\s*")
 _ORDER_STEP = 1024  # forScore spaces setlist entries (Z_FOK_SETLIST) 1024 apart
 _SCALE_MAX = {"rating": MAX_RATING, "difficulty": MAX_DIFFICULTY}
+# What a new bookmark takes over from its score, as observed in forScore (it did not take the
+# difficulty).
+_BOOKMARK_INHERITS = (MetaKind.COMPOSERS, MetaKind.GENRES, MetaKind.TAGS, MetaKind.LIBRARIES)
+_MEDIA_TABLES = ("ZRECORDING", "ZTRACK")  # rows here belong to an item; not in every library
 
 
 def _decode_key(code: object) -> str | None:
@@ -391,19 +395,21 @@ class Store:
             f"SELECT ZMENUINDEX FROM {SETLIST_TABLE} WHERE Z_PK = ?", (pk,)
         ).fetchone()
         entries = self.conn.execute(
-            f"SELECT e.ZUUID, i.ZTITLE, i.ZPATH FROM {SETLIST_ENTRY_TABLE} e "
-            f"JOIN {ITEM_TABLE} i ON i.Z_PK = e.ZITEM WHERE e.ZSETLIST = ? "
-            "ORDER BY e.Z_FOK_SETLIST",
+            f"SELECT e.ZUUID, i.ZTITLE, i.ZPATH, i.Z_ENT, i.ZSTARTPAGE, i.ZENDPAGE "
+            f"FROM {SETLIST_ENTRY_TABLE} e JOIN {ITEM_TABLE} i ON i.Z_PK = e.ZITEM "
+            "WHERE e.ZSETLIST = ? ORDER BY e.Z_FOK_SETLIST",
             (pk,),
         ).fetchall()
-        items = [
-            {"FilePath": path, "Title": item_title, "Identifier": entry}
-            for entry, item_title, path in entries
-        ]
+        items = []
+        for entry, item_title, path, ent, start, end in entries:
+            item: dict[str, object] = {"FilePath": path, "Title": item_title, "Identifier": entry}
+            if ent == self.schema.bookmark_entity:  # page numbers as text, as forScore writes
+                item |= {"First Page": str(start), "Last Page": str(end), "Bookmark": "YES"}
+            items.append(item)
         return {"title": title, "menuIndex": menu_index or 0, "items": items}
 
     def create_setlist(self, title: str, item_pks: list[int]) -> bool:
-        """Create a setlist with these scores in order. Returns False if it already exists."""
+        """Create a setlist with these items, in order. Returns False if it already exists."""
         title = _collection_title(title, "setlist")
         if self._setlist_pk(title) is not None:
             return False
@@ -471,11 +477,6 @@ class Store:
             (ent,) = self.conn.execute(
                 f"SELECT Z_ENT FROM {ITEM_TABLE} WHERE Z_PK = ?", (item_pk,)
             ).fetchone()
-            if ent != s.score_entity:
-                raise ChangesetError(
-                    "Setlists can only be given scores here; add bookmarks to setlists in "
-                    "forScore itself."
-                )
             self.conn.execute(
                 f"INSERT INTO {SETLIST_ENTRY_TABLE} (Z_PK, Z_ENT, Z_OPT, ZSHUFFLE, ZITEM, "
                 f"{s.entry_item_entity_column}, ZSETLIST, Z_FOK_SETLIST, ZUUID) "
@@ -486,6 +487,100 @@ class Store:
                     position * _ORDER_STEP, _new_uuid(),
                 ),
             )  # fmt: skip
+
+    # ---- bookmarks ---------------------------------------------------------------------
+    # A bookmark also has an entry in its score's sync file; see syncfiles.add_bookmark.
+
+    def create_bookmark(self, score_pk: int, title: str, start: int, end: int) -> int | None:
+        """Add a bookmark for pages ``start``-``end`` of a score, as forScore does.
+
+        Like forScore, it starts with the score's composers, genres, tags and libraries.
+        Returns its primary key, or None if the score already has it (same title and pages).
+        """
+        s = self.schema
+        title = title.strip()
+        if not title:
+            raise ChangesetError("A bookmark title cannot be empty.")
+        if not 1 <= start <= end:
+            raise ChangesetError(f"Bad pages {start}-{end} for bookmark {title!r}.")
+        row = self.conn.execute(
+            f"SELECT Z_ENT, ZPATH, ZTITLE FROM {ITEM_TABLE} WHERE Z_PK = ?", (score_pk,)
+        ).fetchone()
+        if row is None or row[0] != s.score_entity:
+            raise ChangesetError("Bookmarks can only be added to scores.")
+        _, path, score_title = row
+        existing = self.conn.execute(
+            f"SELECT ZSTARTPAGE, ZENDPAGE FROM {ITEM_TABLE} WHERE ZSCORE = ? AND Z_ENT = ? "
+            "AND ZTITLE = ? COLLATE NOCASE",
+            (score_pk, s.bookmark_entity, title),
+        ).fetchone()
+        if existing is not None:
+            if tuple(existing) == (start, end):
+                return None
+            raise ChangesetError(
+                f"{score_title!r} already has a bookmark called {title!r} "
+                f"(pages {_pages(*existing)}); delete it first to change its pages."
+            )
+        pk = self._next_pk("Item", ITEM_TABLE)
+        self.conn.execute(
+            f"INSERT INTO {ITEM_TABLE} (Z_PK, Z_ENT, Z_OPT, ZPLACEHOLDER, ZSTARTPAGE, ZENDPAGE, "
+            "ZSCORE, ZPATH, ZTITLE, ZSORTTITLE, ZUUID) VALUES (?, ?, 1, 0, ?, ?, ?, ?, ?, ?, ?)",
+            (pk, s.bookmark_entity, start, end, score_pk, path, title, sort_title(title),
+             _new_uuid()),
+        )  # fmt: skip
+        for kind in _BOOKMARK_INHERITS:
+            k = s.kinds[kind]
+            self.conn.execute(
+                f"INSERT OR IGNORE INTO {k.join_table} ({k.join_item}, {k.join_meta}) "
+                f"SELECT ?, {k.join_meta} FROM {k.join_table} WHERE {k.join_item} = ?",
+                (pk, score_pk),
+            )
+        self.touch([score_pk])
+        return pk
+
+    def delete_bookmark(self, pk: int) -> list[str]:
+        """Delete a bookmark (not its pages); returns the setlists it was removed from."""
+        s = self.schema
+        row = self.conn.execute(
+            f"SELECT Z_ENT, ZSCORE FROM {ITEM_TABLE} WHERE Z_PK = ?", (pk,)
+        ).fetchone()
+        if row is None or row[0] != s.bookmark_entity:
+            raise ChangesetError("Only bookmarks can be deleted; delete scores in forScore.")
+        for table in _MEDIA_TABLES:
+            if (
+                self._has_table(table)
+                and self.conn.execute(f"SELECT 1 FROM {table} WHERE ZITEM = ?", (pk,)).fetchone()
+            ):
+                raise ChangesetError(
+                    "This bookmark has recordings or audio tracks; delete it in forScore."
+                )
+        setlists = [
+            title
+            for (title,) in self.conn.execute(
+                f"SELECT DISTINCT s.ZTITLE FROM {SETLIST_ENTRY_TABLE} e "
+                f"JOIN {SETLIST_TABLE} s ON s.Z_PK = e.ZSETLIST WHERE e.ZITEM = ?",
+                (pk,),
+            )
+        ]
+        self.conn.execute(
+            f"UPDATE {SETLIST_TABLE} SET Z_OPT = COALESCE(Z_OPT, 0) + 1 WHERE Z_PK IN "
+            f"(SELECT ZSETLIST FROM {SETLIST_ENTRY_TABLE} WHERE ZITEM = ?)",
+            (pk,),
+        )
+        self.conn.execute(f"DELETE FROM {SETLIST_ENTRY_TABLE} WHERE ZITEM = ?", (pk,))
+        for k in s.kinds.values():
+            self.conn.execute(f"DELETE FROM {k.join_table} WHERE {k.join_item} = ?", (pk,))
+        self.conn.execute(f"DELETE FROM {ITEM_TABLE} WHERE Z_PK = ?", (pk,))
+        self.touch([row[1]])
+        return setlists
+
+    def _has_table(self, table: str) -> bool:
+        return (
+            self.conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+            ).fetchone()
+            is not None
+        )
 
     def _library_pk(self, title: str) -> int | None:
         row = self.conn.execute(

@@ -1,7 +1,7 @@
 {
   "name": "forscore",
   "displayName": "forScore",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Read and clean up forScore sheet-music library metadata (composers, references, keys, genres, tags).",
   "author": {
     "name": "Soham Studios",

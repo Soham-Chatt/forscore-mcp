@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import subprocess
 from collections.abc import Generator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
@@ -14,7 +15,7 @@ from . import csvimport, paths, safety, syncfiles
 from .audit import AuditReport
 from .audit import run as run_audit
 from .db import connect, require_integrity, snapshot, transaction
-from .errors import ChangesetError
+from .errors import ChangesetError, NotFoundError
 from .models import FIELDS, Item, ItemKind, MetaKind, MetaValue, Setlist
 from .repository import Store
 
@@ -113,7 +114,7 @@ class Library:
         """Run a changeset on an in-memory copy. Safe while forScore is open."""
         changeset = cs.parse(data)
         with closing(connect(self.path)) as conn, closing(snapshot(conn)) as copy:
-            return cs.run(Store(copy), changeset, dry_run=True)
+            return cs.run(Store(copy), changeset, dry_run=True, page_count=self._page_count)
 
     def apply(
         self, data: object, *, method: WriteMethod = "csv", deliver: bool = True
@@ -129,11 +130,10 @@ class Library:
             report = self._apply_direct(data)
             report.extra = {"method": "direct", "warning": safety.DIRECT_WRITE_WARNING}
             return report
-        if cs.parse(data).changes_collections:
+        if cs.parse(data).needs_direct:
             raise ChangesetError(
-                "Creating, renaming, filling or deleting libraries and setlists needs method "
-                "'direct': forScore's CSV import cannot do it. Direct writes must be on and "
-                "forScore quit."
+                "Changing libraries, setlists or bookmarks needs method 'direct': forScore's "
+                "CSV import cannot do it. Direct writes must be on and forScore quit."
             )
         report = self.preview(data)
         report.pruned = {}  # the CSV import cannot delete values; forScore hides unused ones
@@ -215,11 +215,17 @@ class Library:
             try:
                 with transaction(conn):
                     store = Store(conn)
-                    report = cs.run(store, changeset, dry_run=False)
+                    report = cs.run(store, changeset, dry_run=False, page_count=self._page_count)
                     require_integrity(conn)
-                    report.sync_files_updated = sum(
-                        syncfiles.update(self.sync_dir, score) for score in report.updated
-                    ) + self._write_collection_files(store, report.file_changes)
+                    for bookmark in report.removed_bookmarks:
+                        syncfiles.remove_bookmark(self.sync_dir, bookmark)
+                    for bookmark in report.added_bookmarks:
+                        syncfiles.add_bookmark(self.sync_dir, bookmark)
+                    report.sync_files_updated = (
+                        sum(syncfiles.update(self.sync_dir, item) for item in report.updated)
+                        + len(report.removed_bookmarks)
+                        + self._write_collection_files(store, report.file_changes)
+                    )
             except BaseException:
                 safety.restore_sync_files(backup, self.sync_dir)
                 raise
@@ -230,18 +236,37 @@ class Library:
         """Write the .lib/.set files for changed libraries and setlists, in order.
 
         forScore notices added, replaced and removed files on its next launch and syncs them.
+        A change to a setlist that a later change renames or deletes is skipped; that later
+        change writes or removes the file.
         """
+        written = 0
         for suffix, old, new in changes:
             if new is None:
                 syncfiles.remove_collection(self.sync_dir, suffix, old or "")
+                written += 1
                 continue
-            record = (
-                store.library_record(new)
-                if suffix == syncfiles.LIBRARY_SUFFIX
-                else store.setlist_record(new)
-            )
+            try:
+                record = (
+                    store.library_record(new)
+                    if suffix == syncfiles.LIBRARY_SUFFIX
+                    else store.setlist_record(new)
+                )
+            except NotFoundError:
+                continue
             syncfiles.write_collection(self.sync_dir, suffix, record, old_title=old)
-        return len(changes)
+            written += 1
+        return written
+
+    def _page_count(self, pdf: str) -> int | None:
+        """A PDF's page count from Spotlight (macOS), or None if unknown."""
+        try:
+            out = subprocess.run(
+                ["mdls", "-raw", "-name", "kMDItemNumberOfPages", str(self.documents / pdf)],
+                capture_output=True, text=True, timeout=10, check=False,
+            ).stdout.strip()  # fmt: skip
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return int(out) if out.isdigit() else None
 
     def backup(self) -> safety.Backup:
         with closing(connect(self.path)) as conn:
